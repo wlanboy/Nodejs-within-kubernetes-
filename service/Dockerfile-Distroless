@@ -33,6 +33,12 @@ USER 1000:1000
 EXPOSE 8080 8081
 ENV NODE_ENV=production
 
+# V8-Compile-Cache zur Build-Zeit erzeugen, Details siehe Dockerfile (UBI10).
+# Exec-Form mit absolutem Node-Pfad, da das Image weder Shell noch Node im
+# PATH mitbringt.
+ENV NODE_COMPILE_CACHE=/app/node_modules/.cache/node-compile-cache
+RUN ["/nodejs/bin/node", "--input-type=module", "-e", "process.env.OTEL_SDK_DISABLED = 'false'; await import('./src/tracing.js'); await import('./src/server.js'); process.kill(process.pid, 'SIGTERM');"]
+
 # Kein eigenes ENTRYPOINT noetig: das Distroless-Image setzt es bereits auf
 # die eingebettete Node-Binary (PID 1, kein Shell-Wrapper, erhaelt SIGTERM
 # unmittelbar) - hier nur noch CMD mit den Argumenten. --import laedt
