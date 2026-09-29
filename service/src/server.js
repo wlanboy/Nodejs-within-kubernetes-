@@ -159,8 +159,7 @@ function shutdown(signal, exitCode = 0) {
     pending -= 1;
     if (pending === 0) {
       clearTimeout(forceExit);
-      otelSdk
-        .shutdown()
+      Promise.resolve(otelSdk?.shutdown())
         .catch((err) => logger.warn({ err }, 'otel shutdown failed'))
         .finally(() => process.exit(exitCode));
     }

@@ -4,20 +4,34 @@
 //
 // Ohne Collector einfach per OTEL_SDK_DISABLED=true (Standard-OTel-Env-Var)
 // deaktivieren, statt Fehlermeldungen beim Export-Versuch zu bekommen.
-import { NodeSDK } from '@opentelemetry/sdk-node';
-import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
-import { resourceFromAttributes } from '@opentelemetry/resources';
-import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
+//
+// Die OTel-Pakete werden nur bei aktiviertem SDK per dynamischem import()
+// geladen: NodeSDK.start() beachtet OTEL_SDK_DISABLED zwar selbst, aber ein
+// statischer Import wuerde den kompletten sdk-node-Abhaengigkeitsbaum trotzdem
+// parsen (Startzeit + Heap), und der HttpInstrumentation-Konstruktor aktiviert
+// seine Modul-Hooks unabhaengig davon, ob das SDK spaeter startet.
+async function startSdk() {
+  const [{ NodeSDK }, { HttpInstrumentation }, { OTLPTraceExporter }, { resourceFromAttributes }, { ATTR_SERVICE_NAME }] =
+    await Promise.all([
+      import('@opentelemetry/sdk-node'),
+      import('@opentelemetry/instrumentation-http'),
+      import('@opentelemetry/exporter-trace-otlp-http'),
+      import('@opentelemetry/resources'),
+      import('@opentelemetry/semantic-conventions'),
+    ]);
 
-export const sdk = new NodeSDK({
-  resource: resourceFromAttributes({
-    [ATTR_SERVICE_NAME]: process.env.OTEL_SERVICE_NAME ?? 'nodejs-hello-world',
-  }),
-  // liest Endpoint/Headers/Protokoll automatisch aus den Standard-Env-Vars
-  // OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
-  traceExporter: new OTLPTraceExporter(),
-  instrumentations: [new HttpInstrumentation()],
-});
+  const sdk = new NodeSDK({
+    resource: resourceFromAttributes({
+      [ATTR_SERVICE_NAME]: process.env.OTEL_SERVICE_NAME ?? 'nodejs-hello-world',
+    }),
+    // liest Endpoint/Headers/Protokoll automatisch aus den Standard-Env-Vars
+    // OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+    traceExporter: new OTLPTraceExporter(),
+    instrumentations: [new HttpInstrumentation()],
+  });
+  sdk.start();
+  return sdk;
+}
 
-sdk.start();
+// null bei deaktiviertem SDK - server.js ruft shutdown() daher optional auf
+export const sdk = process.env.OTEL_SDK_DISABLED === 'true' ? null : await startSdk();
