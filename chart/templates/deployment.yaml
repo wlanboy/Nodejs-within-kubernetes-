@@ -88,8 +88,8 @@ spec:
             failureThreshold: {{ .Values.livenessProbe.failureThreshold }}
           lifecycle:
             preStop:
-              exec:
-                command: ["sh", "-c", "sleep {{ .Values.preStopSleepSeconds }}"]
+              sleep:
+                seconds: {{ .Values.preStopSleepSeconds }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
