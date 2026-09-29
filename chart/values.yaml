@@ -13,8 +13,9 @@ podAnnotations:
   prometheus.io/port: "8081"
   prometheus.io/path: "/metrics"
 
-# Node faehrt Verbindungen i.d.R. binnen weniger Sekunden runter (kein
-# Thread-Pool/Connection-Pool-Drain wie bei Tomcat) - 15s Puffer reichen.
+# Node schliesst seine Verbindungen meist binnen weniger Sekunden. Es gibt
+# keinen Thread- oder Connection-Pool, der wie bei Tomcat leerlaufen muss.
+# 15s reichen.
 terminationGracePeriodSeconds: 15
 automountServiceAccountToken: false
 
@@ -40,10 +41,10 @@ service:
   type: ClusterIP
   port: 80
 
-# Istio Gateway/VirtualService fuer eingehenden Traffic ueber den
-# istio-ingressgateway-Service (Namespace istio-ingress). ".localhost" als
-# TLD wird von den meisten Resolvern (RFC 6761) automatisch auf 127.0.0.1
-# aufgeloest, ohne /etc/hosts-Eintrag - praktisch fuer lokales Testen.
+# Istio Gateway und VirtualService fuer eingehenden Traffic ueber den
+# istio-ingressgateway-Service im Namespace istio-ingress. Die TLD ".localhost"
+# loesen die meisten Resolver nach RFC 6761 auf 127.0.0.1 auf. Fuer lokale
+# Tests braucht es also keinen Eintrag in /etc/hosts.
 istio:
   gateway:
     enabled: true
@@ -58,37 +59,40 @@ ports:
 env:
   TZ: "Europe/Berlin"
   NODE_ENV: "production"
-  # NODE_COMPILE_CACHE bewusst NICHT hier setzen: der V8-Compile-Cache wird
-  # zur Build-Zeit ins Image gebacken und per ENV im Dockerfile aktiviert
-  # (wirkt so auch beim allerersten Start eines neuen Pods). Ein Wert hier
-  # wuerde das Image-ENV ueberschreiben und auf einen leeren Cache zeigen.
-  # libuv-Thread-Pool (fuer DNS/FS/Crypto etc.); Default ist 4 und fuer dieses
-  # I/O-arme Hello-World-Workload ausreichend, explizit gesetzt um die Kopplung
-  # an resources.limits.cpu sichtbar zu machen (mehr Threads als CPU-Zeit
-  # verfuegbar ist bringt keinen Durchsatzgewinn, nur Kontextwechsel-Overhead)
+  # NODE_COMPILE_CACHE gehoert nicht hierher. Das Dockerfile backt den
+  # V8-Compile-Cache zur Build-Zeit ins Image und setzt die Variable per ENV,
+  # damit schon der erste Start eines neuen Pods davon profitiert. Ein Wert
+  # hier ueberschreibt das Image-ENV und zeigt auf einen leeren Cache.
+  # libuv-Thread-Pool fuer DNS, Dateisystem und Crypto. Der Default 4 reicht
+  # fuer dieses I/O-arme Hello-World. Explizit gesetzt, damit die Kopplung an
+  # resources.limits.cpu sichtbar bleibt. Mehr Threads als CPU-Zeit bringen
+  # keinen Durchsatz, nur Kontextwechsel.
   UV_THREADPOOL_SIZE: "4"
   LOG_LEVEL: "info"
-  # Muss > Envoy/Istio-Sidecar-Idle-Timeout sein, sonst killt Node Keep-Alive-
-  # Verbindungen serverseitig bevor der Sidecar es tut (sporadische RSTs).
+  # Muss groesser sein als der Idle-Timeout des Envoy/Istio-Sidecars. Sonst
+  # schliesst Node Keep-Alive-Verbindungen vor dem Sidecar, und es gibt
+  # sporadische RSTs.
   KEEP_ALIVE_TIMEOUT_MS: "65000"
   HEADERS_TIMEOUT_MS: "66000"
-  # Ohne otel-collector im Cluster einfach auf "true" setzen (Standard-OTel-
-  # Env-Var), statt fehlschlagende Export-Versuche in den Logs zu haben.
+  # Standard-OTel-Variable. Ohne otel-collector im Cluster auf "true" lassen,
+  # sonst fuellen fehlgeschlagene Export-Versuche die Logs.
   OTEL_SDK_DISABLED: "true"
   OTEL_SERVICE_NAME: "nodejs-hello-world"
-  # nur relevant wenn OTEL_SDK_DISABLED=false; Adresse eines otel-collector-
-  # Service/Sidecars, das OTLP/HTTP auf Port 4318 entgegennimmt
+  # Nur relevant bei OTEL_SDK_DISABLED=false. Adresse eines otel-collectors,
+  # der OTLP/HTTP auf Port 4318 annimmt.
   OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4318"
 
-# NODE_OPTIONS: Node/V8 leitet die Heap-Groesse NICHT automatisch aus dem
-# cgroup-Memory-Limit ab (anders als container-aware JVMs via
-# -XX:MaxRAMPercentage) - ohne --max-old-space-size waechst der Heap im
-# Zweifel ueber resources.limits.memory hinaus und der Container wird vom
-# Kubelet per OOM-Kill beendet, statt dass V8 selbst kontrolliert GC betreibt.
-# Wert hier bewusst deutlich unter dem Memory-Limit (256Mi), da RSS zusaetzlich
-# Code/Stacks/Buffer/native Allocations ausserhalb des V8-Heaps enthaelt.
+# Ohne Heap-Flag setzt V8 bei 256Mi Container-Limit ein Heap-Limit von
+# ~259 MB, gemessen mit Node 24. Das liegt ueber resources.limits.memory. Der
+# OOM-Killer beendet den Container, bevor V8 an sein Limit stoesst und
+# aufraeumt.
+# --max-old-space-size-percentage entspricht -XX:MaxRAMPercentage der JVM.
+# Node rechnet den Heap relativ zum cgroup-Memory-Limit, 60% von 256Mi sind
+# ~156 MB. Aendert sich resources.limits.memory, zieht der Heap mit, ein
+# zweiter Absolutwert entfaellt. 60% und nicht mehr, weil RSS auch Code,
+# Stacks, Buffer und native Allocations ausserhalb des V8-Heaps enthaelt.
 nodeOptions: >-
-  --max-old-space-size=160
+  --max-old-space-size-percentage=60
   --max-http-header-size=16384
 
 resources:
@@ -101,8 +105,8 @@ resources:
     memory: "256Mi"
     ephemeral-storage: "128Mi"
 
-# Node startet i.d.R. in < 1s (kein Classloading/AOT-Warmup wie bei der JVM),
-# daher kurze Intervalle statt langer Wartezeit bis Traffic ankommt.
+# Node startet meist in unter 1s, ohne Classloading oder Warmup wie die JVM.
+# Kurze Intervalle bringen den Pod deshalb schnell in den Traffic.
 startupProbe:
   path: /health/readiness
   port: management
@@ -126,19 +130,17 @@ livenessProbe:
   timeoutSeconds: 2
   failureThreshold: 3
 
-# Native preStop-Sleep-Action (Kubernetes >= 1.30) statt "sh -c sleep": das
-# Distroless-Image hat keine Shell, der exec-Hook wuerde dort fehlschlagen.
+# Native preStop-Sleep-Action statt "sh -c sleep", braucht Kubernetes >= 1.30.
+# Das Distroless-Image hat keine Shell, ein exec-Hook wuerde dort scheitern.
 preStopSleepSeconds: 3
 
-# PodDisruptionBudget: begrenzt, wie viele Pods bei freiwilligen Disruptions
-# (Node-Drain, Cluster-Autoscaler-Downscale, kubectl evict) gleichzeitig
-# entfernt werden duerfen. Schuetzt NICHT vor Pod-Crashes/OOM-Kills, nur vor
-# absichtlichen/geplanten Aktionen.
-# Achtung: minAvailable muss kleiner als replicaCount sein - bei
-# minAvailable == replicaCount (z.B. beide = 1) wird jede freiwillige
-# Disruption blockiert, weil das Entfernen des letzten verfuegbaren Pods das
-# Budget verletzen wuerde. Bei replicaCount: 1 daher enabled: false lassen
-# oder replicaCount erhoehen.
+# Das PodDisruptionBudget begrenzt, wie viele Pods bei freiwilligen
+# Disruptions wie Node-Drain, Autoscaler-Downscale oder kubectl evict
+# gleichzeitig wegfallen duerfen. Gegen Crashes und OOM-Kills hilft es nicht.
+# minAvailable muss kleiner als replicaCount sein. Sind beide gleich, etwa
+# beide 1, blockiert das Budget jede freiwillige Disruption, weil der letzte
+# verfuegbare Pod nie gehen darf. Bei replicaCount: 1 also enabled: false
+# setzen oder replicaCount erhoehen.
 podDisruptionBudget:
   enabled: true
   minAvailable: 1
