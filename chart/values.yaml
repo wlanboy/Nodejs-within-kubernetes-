@@ -58,17 +58,15 @@ ports:
 env:
   TZ: "Europe/Berlin"
   NODE_ENV: "production"
-  # V8-Compile-Cache fuer schnelleren Start bei Container-Neustarts INNERHALB
-  # desselben Pods (z.B. nach uncaughtException/OOM) - das emptyDir-Volume
-  # unter /tmp (siehe volumeMounts) ueberlebt Container-Restarts, aber nicht
-  # das Scheduling eines komplett neuen Pods (frisches emptyDir, kein
-  # Startup-Gewinn beim allerersten Start). Erfordert Node >= 22.1.0.
-  NODE_COMPILE_CACHE: "/tmp/node-compile-cache"
+  # NODE_COMPILE_CACHE bewusst NICHT hier setzen: der V8-Compile-Cache wird
+  # zur Build-Zeit ins Image gebacken und per ENV im Dockerfile aktiviert
+  # (wirkt so auch beim allerersten Start eines neuen Pods). Ein Wert hier
+  # wuerde das Image-ENV ueberschreiben und auf einen leeren Cache zeigen.
   # libuv-Thread-Pool (fuer DNS/FS/Crypto etc.); Default ist 4 und fuer dieses
   # I/O-arme Hello-World-Workload ausreichend, explizit gesetzt um die Kopplung
   # an resources.limits.cpu sichtbar zu machen (mehr Threads als CPU-Zeit
   # verfuegbar ist bringt keinen Durchsatzgewinn, nur Kontextwechsel-Overhead)
-  UV_THREADPOOLSIZE: "4"
+  UV_THREADPOOL_SIZE: "4"
   LOG_LEVEL: "info"
   # Muss > Envoy/Istio-Sidecar-Idle-Timeout sein, sonst killt Node Keep-Alive-
   # Verbindungen serverseitig bevor der Sidecar es tut (sporadische RSTs).
@@ -128,6 +126,8 @@ livenessProbe:
   timeoutSeconds: 2
   failureThreshold: 3
 
+# Native preStop-Sleep-Action (Kubernetes >= 1.30) statt "sh -c sleep": das
+# Distroless-Image hat keine Shell, der exec-Hook wuerde dort fehlschlagen.
 preStopSleepSeconds: 3
 
 # PodDisruptionBudget: begrenzt, wie viele Pods bei freiwilligen Disruptions
