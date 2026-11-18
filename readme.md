@@ -12,7 +12,7 @@ lokal.
 kubectl create namespace nodejs-hello-world
 kubectl label namespace nodejs-hello-world istio-injection=enabled
 
-docker build -t wlanboy/nodejs-hello-world:latest service/
+docker build -f service/Dockerfile -t wlanboy/nodejs-hello-world:latest service/
 helm install nodejs-hello-world chart/ --namespace nodejs-hello-world
 
 helm status nodejs-hello-world --namespace nodejs-hello-world
@@ -46,40 +46,72 @@ sich im Basis-Image und damit im `WORKDIR`.
 
 | Datei | Basis-Image der Runtime-Stage | Wann verwenden |
 |---|---|---|
-| [`service/Dockerfile`](service/Dockerfile), der Default. `docker build service/` und die CI in [dockerpublish.yml](.github/workflows/dockerpublish.yml) bauen dieses. | Red Hat UBI10, `registry.access.redhat.com/ubi10/nodejs-24-minimal` | Fuer OpenShift, bei bestehendem RHEL-Support-Vertrag oder wenn CVE-Patching durch Red Hat und Compliance-Nachweise mehr zaehlen als Image-Groesse. Hat `bash` und Coreutils an Bord. |
-| [`service/Dockerfile-Distroless`](service/Dockerfile-Distroless), gebaut mit `docker build -f service/Dockerfile-Distroless -t ... service/` | [Google Distroless](https://github.com/GoogleContainerTools/distroless), `gcr.io/distroless/nodejs24-debian13:nonroot` | Wenn kleine Angriffsflaeche und Image-Groesse Vorrang haben und kein RHEL-Support noetig ist. Das Image hat keine Shell, `kubectl exec ... sh` geht also nicht. |
+| [`service/Dockerfile-Distroless`](service/Dockerfile-Distroless), der Default. Die CI in [dockerpublish.yml](.github/workflows/dockerpublish.yml) baut dieses, lokal mit `docker build -f service/Dockerfile-Distroless -t ... service/` | [Google Distroless](https://github.com/GoogleContainerTools/distroless), `gcr.io/distroless/nodejs24-debian13:nonroot` | Wenn kleine Angriffsflaeche und Image-Groesse Vorrang haben und kein RHEL-Support noetig ist. Das Image hat keine Shell, `kubectl exec ... sh` geht also nicht. |
+| [`service/Dockerfile`](service/Dockerfile), gebaut mit `docker build service/` | Red Hat UBI10, `registry.access.redhat.com/ubi10/nodejs-24-minimal` | Fuer OpenShift, bei bestehendem RHEL-Support-Vertrag oder wenn CVE-Patching durch Red Hat und Compliance-Nachweise mehr zaehlen als Image-Groesse. Hat `bash` und Coreutils an Bord. |
 
 Beide bauen zweistufig. Eine Builder-Stage fuehrt `npm ci` aus, die
 Runtime-Stage kopiert nur `node_modules`, `package.json` und `src` und
 erzeugt danach den V8-Compile-Cache.
 
-### `service/Dockerfile` (UBI10, Default)
+### Optimierungen: kein Information Leak, schneller Start
 
-| Entscheidung | Begruendung |
+| Massnahme | Wirkung |
 |---|---|
-| Zweistufiger Build, `deps` und Runtime | `npm ci --omit=dev` laeuft in einer eigenen Stage. Solange sich `package.json` und `package-lock.json` nicht aendern, greift das Layer-Caching, und eine Aenderung am Quellcode loest kein neues `npm ci` aus. |
-| `registry.access.redhat.com/ubi10/nodejs-24` als Builder-Stage `deps` | Volles Builder-Image mit `npm` und Build-Toolchain auf RHEL 10 mit glibc. `--mount=type=cache,target=/opt/app-root/src/.npm,uid=1001,gid=0` legt den npm-Cache in einen BuildKit-Cache-Mount, passend zum Default-User UID 1001 dieses Images. |
-| `registry.access.redhat.com/ubi10/nodejs-24-minimal` als Runtime-Stage | Dieselbe RHEL-10-Basis wie der Builder, aber ohne die s2i- und Build-Tools. `bash` und Coreutils sind noch da. Die Angriffsflaeche ist groesser als bei `Dockerfile-Distroless`, dafuer kann man per `kubectl exec ... bash` debuggen, und Red Hat patcht die Basis-Libraries. |
-| `WORKDIR /opt/app-root/src` statt `/app` | Der Default-User des Images hat UID 1001 und nach OpenShift-"arbitrary uid"-Konvention GID 0. Er koennte `/app` nicht anlegen, weil `/` nicht gruppen-beschreibbar ist. `/opt/app-root/src` ist im Image schon fuer GID 0 beschreibbar. |
-| `COPY --chown=1000:1000 ...` | Das Image nutzt UID 1001 und GID 0. Der Build setzt den Besitz auf 1000:1000, passend zu `runAsUser` und `fsGroup` im Pod-SecurityContext in [chart/values.yaml](chart/values.yaml). |
-| `USER 1000:1000`, numerisch | Ueberschreibt den Default-User UID 1001 aus demselben Grund. |
-| Eigenes `ENTRYPOINT` statt des s2i-Wrappers `container-entrypoint` | Der Wrapper im Basis-Image reicht nur per `exec` durch. Das stoert PID 1 und Signal-Handling nicht, ist fuer einen Build ohne s2i aber ueberfluessig. `ENTRYPOINT ["node", "--import", "./src/tracing.js", "src/server.js"]` sagt direkt, was laeuft. `--import` laedt `tracing.js` vor `server.js`, damit die OTel-HTTP-Instrumentation das `http`-Modul patcht, bevor `server.js` es importiert. |
-| `EXPOSE 8080 8081` | Application-Port 8080 und Management-Port 8081 sind getrennt, siehe unten. |
+| [`.dockerignore`](service/.dockerignore) als Allowlist | Erst `*` ausschliessen, dann nur `package.json`, `package-lock.json` und `src/` freigeben. Eine `.env`, Editor-Ordner oder lokale Logs gehen damit nie in den Build-Context, auch wenn niemand an sie gedacht hat. Mit einer Blocklist reicht eine vergessene Zeile, und eine `.env` unter `src/` landet per `COPY src` im Image. |
+| Code und `node_modules` gehoeren `root`, nicht der App | `COPY` ohne `--chown` und `COPY --from=deps --chown=0:0`. UID 1000 kann den eigenen Code nur lesen. Ein Angreifer mit Codeausfuehrung im Prozess kann die Dateien der App also nicht veraendern, auch wenn `readOnlyRootFilesystem` fehlt, etwa bei `docker run`. Nur `.node-compile-cache` gehoert 1000, weil der Warm-up-Lauf es fuellt. Das Verzeichnis kommt leer aus der Builder-Stage, denn im Distroless-Image gibt es kein `mkdir`. |
+| `npm ci --ignore-scripts` | Install-Skripte aus Abhaengigkeiten laufen nicht. Ein kompromittiertes Paket kann beim Build keinen Code ausfuehren. Seit dem OTel-Umbau unten hat keine Produktions-Abhaengigkeit mehr ein Install-Skript. |
+| Basis-Images per Digest gepinnt | `image:tag@sha256:...` statt `:latest`. Der Build ist reproduzierbar, und ein neues Basis-Image kommt nur ueber einen sichtbaren Diff ins Repo. Aktualisiert wird von Hand: `docker buildx imagetools inspect <image>:<tag> --format '{{.Manifest.Digest}}'` liefert den aktuellen Multi-Arch-Digest, der kommt hinter das `@sha256:`. |
+| UBI: `npm`, `npx` und `nodemon` entfernt | `ubi10/nodejs-24-minimal` bringt die Pakete `nodejs24-npm` und `nodejs-nodemon` mit. Die App braucht zur Laufzeit keins davon. `rpm -e` laeuft offline, die alternatives-Symlinks unter `/usr/bin` entfernt ein `rm -f`. Das Image wird dadurch nicht kleiner, der Layer mit der geaenderten RPM-Datenbank kostet ~11 MB. Es geht um weniger Werkzeuge fuer einen Angreifer. |
+| `@opentelemetry/sdk-node` durch `sdk-trace-node` ersetzt | `NodeSDK` zieht Metrics-, Logs-, gRPC-, Protobuf-, Zipkin- und Prometheus-Exporter mit, die hier keiner nutzt. [tracing.js](service/src/tracing.js) baut jetzt einen `NodeTracerProvider` mit `BatchSpanProcessor` und OTLP-HTTP-Exporter. Die Resource-Detektoren (env, host, os, process) entsprechen den NodeSDK-Defaults, `OTEL_RESOURCE_ATTRIBUTES` und Sampler-Variablen wirken weiter. Die stabilen OTel-Pakete stehen auf 2.11.0, weil die 0.222.0-Pakete `core` exakt auf diese Version pinnen. Mit 2.12 laege `core` doppelt im Image. |
+| Distroless als Default | Das Image ist 141 MB kleiner als die UBI-Variante. Auf einem Node ohne gecachtes Image bestimmt der Pull die Startzeit des Pods, der Node-Prozess selbst braucht nur ~70 ms. |
 
-### `service/Dockerfile-Distroless` (Alternative)
+Gemessen vorher und nachher, lokal auf x86_64:
+
+| | vorher | nachher |
+|---|---|---|
+| Image Distroless | 285 MB | 273 MB |
+| Image UBI10 | 414 MB | 414 MB (`node_modules` -12 MB, RPM-Layer +11 MB) |
+| `node_modules` im Image | 60 MB, 7048 Dateien | 48 MB, 6762 Dateien |
+| Start bis Module geladen, OTel aus | ~66 ms | ~70 ms (Messrauschen) |
+| Start bis Module geladen, OTel an | ~137 ms | ~131 ms |
+
+Der Node-Prozess selbst startet in ~70 ms, davon ~20 ms fuer Node ohne App.
+Ein esbuild-Bundle habe ich getestet und
+verworfen: Mit OTel aus startet es langsamer (82 statt 66 ms), weil das
+3-MB-Bundle auch den nie geladenen OTel-Code parst, und Bundling kann die
+Modul-Hooks der OTel-Instrumentierung brechen.
+
+### `service/Dockerfile-Distroless` (Default)
 
 | Entscheidung | Begruendung |
 |---|---|
 | `node:24-slim` als Builder-Stage `deps` statt `node:24-alpine` | Alpine nutzt musl statt glibc, und native npm-Addons machen damit gern Aerger. `slim` basiert auf Debian mit glibc und ist trotzdem deutlich kleiner als das volle `node:24`-Image, weil Build-Toolchain und Doku fehlen. |
 | `gcr.io/distroless/nodejs24-debian13:nonroot` als Runtime-Stage | Enthaelt nur die Node-Runtime und die noetigen System-Libraries. Keine Shell, kein Paketmanager, keine Coreutils. Gemessene Basis-Groessen: ~214 MB Distroless, ~332 MB `node:24-slim`, ~343 MB `ubi10/nodejs-24-minimal`. Der Preis ist, dass `kubectl exec ... sh` nicht mehr geht. Zum Debuggen lokal kurz auf den Tag `:debug-nonroot` wechseln oder `kubectl debug` mit einem Ephemeral-Container nutzen. |
-| `COPY --chown=1000:1000 ...` statt `RUN chown -R node:node /app` | Ohne Shell gibt es im finalen Image kein `chown`. BuildKit setzt den Besitz per `--chown` direkt beim `COPY`. |
-| `USER 1000:1000`, numerisch | Das Distroless-Image nutzt den User `nonroot` mit UID und GID 65532. 1000:1000 passt zu `runAsUser` und `fsGroup` im Pod-SecurityContext in [chart/values.yaml](chart/values.yaml) und zum Besitz aus `COPY --chown`. Numerisch klappt das auch ohne Eintrag in `/etc/passwd`. |
+| `COPY --chown=...` statt `RUN chown` | Ohne Shell gibt es im finalen Image kein `chown`. BuildKit setzt den Besitz direkt beim `COPY`, `0:0` fuer Code und `node_modules`, `1000:1000` nur fuer den Compile-Cache. |
+| `USER 1000:1000`, numerisch | Das Distroless-Image nutzt den User `nonroot` mit UID und GID 65532. 1000:1000 passt zu `runAsUser` und `fsGroup` im Pod-SecurityContext in [chart/values.yaml](chart/values.yaml) und zum Besitz des Compile-Cache-Verzeichnisses. Numerisch klappt das auch ohne Eintrag in `/etc/passwd`. |
 | `CMD` statt eigenem `ENTRYPOINT` | Das Distroless-Image setzt `ENTRYPOINT` schon auf die eingebettete Node-Binary. Node laeuft damit direkt als PID 1 und bekommt `SIGTERM` ohne Shell-Wrapper. `CMD ["--import", "./src/tracing.js", "src/server.js"]` liefert nur die Argumente. |
+
+### `service/Dockerfile` (UBI10, Alternative)
+
+| Entscheidung | Begruendung |
+|---|---|
+| Zweistufiger Build, `deps` und Runtime | `npm ci --omit=dev --ignore-scripts` laeuft in einer eigenen Stage. Solange sich `package.json` und `package-lock.json` nicht aendern, greift das Layer-Caching, und eine Aenderung am Quellcode loest kein neues `npm ci` aus. |
+| `registry.access.redhat.com/ubi10/nodejs-24` als Builder-Stage `deps` | Volles Builder-Image mit `npm` und Build-Toolchain auf RHEL 10 mit glibc. `--mount=type=cache,target=/opt/app-root/src/.npm,uid=1001,gid=0` legt den npm-Cache in einen BuildKit-Cache-Mount, passend zum Default-User UID 1001 dieses Images. Das leere Cache-Verzeichnis heisst `/tmp/empty-compile-cache`, weil das Builder-Image unter `/tmp/node-compile-cache` schon den Compile-Cache von npm selbst ablegt. Der darf nicht ins Runtime-Image. |
+| `registry.access.redhat.com/ubi10/nodejs-24-minimal` als Runtime-Stage | Dieselbe RHEL-10-Basis wie der Builder, aber ohne die s2i- und Build-Tools. `bash` und Coreutils sind noch da. Die Angriffsflaeche ist groesser als bei `Dockerfile-Distroless`, dafuer kann man per `kubectl exec ... bash` debuggen, und Red Hat patcht die Basis-Libraries. |
+| `USER 0` fuer `rpm -e` | Entfernt `npm`, `npx` und `nodemon`, siehe Optimierungen oben. Danach schaltet `USER 1000:1000` wieder auf den unprivilegierten User. |
+| `WORKDIR /opt/app-root/src` statt `/app` | Der Default-User des Images hat UID 1001 und nach OpenShift-"arbitrary uid"-Konvention GID 0. Er koennte `/app` nicht anlegen, weil `/` nicht gruppen-beschreibbar ist. `/opt/app-root/src` ist im Image schon fuer GID 0 beschreibbar. |
+| `COPY` mit Besitzer `root`, Cache mit `1000:1000` | Code und `node_modules` sind fuer die App nur lesbar. Der Compile-Cache gehoert 1000:1000, passend zu `runAsUser` und `fsGroup` im Pod-SecurityContext in [chart/values.yaml](chart/values.yaml). |
+| `USER 1000:1000`, numerisch | Ueberschreibt den Default-User UID 1001 aus demselben Grund. |
+| Eigenes `ENTRYPOINT` statt des s2i-Wrappers `container-entrypoint` | Der Wrapper im Basis-Image reicht nur per `exec` durch. Das stoert PID 1 und Signal-Handling nicht, ist fuer einen Build ohne s2i aber ueberfluessig. `ENTRYPOINT ["node", "--import", "./src/tracing.js", "src/server.js"]` sagt direkt, was laeuft. `--import` laedt `tracing.js` vor `server.js`, damit die OTel-HTTP-Instrumentation das `http`-Modul patcht, bevor `server.js` es importiert. |
+| `EXPOSE 8080 8081` | Application-Port 8080 und Management-Port 8081 sind getrennt, siehe unten. |
 
 Ich habe beide Varianten lokal gebaut und getestet: mit
 `readOnlyRootFilesystem` via `docker run --read-only --tmpfs /tmp`, gegen
-`/health/readiness`, als `USER 1000:1000` und auf sauberen
-`SIGTERM`-Shutdown mit Exit-Code 0.
+`/hello` und `/health/readiness`, als `USER 1000:1000` und auf sauberen
+`SIGTERM`-Shutdown mit Exit-Code 0. Die UBI-Variante zusaetzlich mit
+aktiviertem OTel gegen einen lokalen OTLP-Empfaenger: Spans kommen mit
+`service.name`, Host- und Prozess-Attributen an, ein eingehender
+`traceparent` wird uebernommen.
 
 ---
 
@@ -128,7 +160,7 @@ muss kein Thread-Pool leerlaufen. Bei Pod-Terminierung passiert Folgendes:
 | `--max-http-header-size=16384` | Setzt die maximale Groesse eingehender HTTP-Header explizit auf den Default von 16 KiB. So aendert ein Node-Update das Verhalten nicht, und Node lehnt zu grosse Header selbst ab, statt sich auf den Ingress zu verlassen. |
 | `UV_THREADPOOL_SIZE=4` | Groesse des libuv-Thread-Pools fuer DNS-Lookups, Dateisystem und Crypto. Der Default ist 4. Explizit gesetzt, damit die Kopplung an `resources.limits.cpu` sichtbar bleibt. Mehr Threads als CPU-Zeit bringen bei diesem I/O-armen Hello-World keinen Durchsatz, nur Kontextwechsel. |
 | `NODE_ENV=production` | Schaltet Dev-Verhalten in Node und in vielen npm-Paketen ab, etwa ausfuehrliche Stacktraces und Debug-Logs. |
-| `NODE_COMPILE_CACHE`, im Image gesetzt und nicht im Chart | Seit Node 22.1 schreibt Node mit dieser Variable den V8-Code-Cache auf Disk. Der naechste Prozessstart spart sich dann das Parsen und Kompilieren der Module. Der Dockerfile-Build erzeugt den Cache wie bei Spring AOT schon zur Build-Zeit per Warm-up-Lauf in der Runtime-Stage. Damit profitiert auch der erste Start eines neu geschedulten Pods. Lokal gemessen: 97 → 76 ms ohne OTel, 202 → 173 ms mit OTel, bei 2,5 MB mehr Image. Der Cache haengt an Node-Version, Architektur, absoluten Pfaden und UID, deshalb laeuft der Warm-up nach `USER 1000:1000`. Passt ein Eintrag nicht, verwirft Node ihn ohne Fehlermeldung. Zur Laufzeit ist das Verzeichnis wegen `readOnlyRootFilesystem` schreibgeschuetzt, Node liest dann nur. Im Chart nicht setzen. Ein Wert dort ueberschreibt das Image-ENV und zeigt auf einen leeren Cache. |
+| `NODE_COMPILE_CACHE`, im Image gesetzt und nicht im Chart | Seit Node 22.1 schreibt Node mit dieser Variable den V8-Code-Cache auf Disk. Der naechste Prozessstart spart sich dann das Parsen und Kompilieren der Module. Der Dockerfile-Build erzeugt den Cache wie bei Spring AOT schon zur Build-Zeit per Warm-up-Lauf in der Runtime-Stage. Damit profitiert auch der erste Start eines neu geschedulten Pods. Lokal gemessen: 74 → 70 ms ohne OTel, 157 → 131 ms mit OTel, bei 2,5 MB mehr Image. Das Verzeichnis `.node-compile-cache` liegt neben `src` und gehoert als einziges UID 1000. Der Cache haengt an Node-Version, Architektur, absoluten Pfaden und UID, deshalb laeuft der Warm-up nach `USER 1000:1000`. Passt ein Eintrag nicht, verwirft Node ihn ohne Fehlermeldung. Zur Laufzeit ist das Verzeichnis wegen `readOnlyRootFilesystem` schreibgeschuetzt, Node liest dann nur. Im Chart nicht setzen. Ein Wert dort ueberschreibt das Image-ENV und zeigt auf einen leeren Cache. |
 
 GC-Tuning wie bei der JVM gibt es hier nicht. Das Java-Referenzprojekt setzt
 `-XX:+UseSerialGC`, V8 hat dagegen nur einen generationellen Collector ohne

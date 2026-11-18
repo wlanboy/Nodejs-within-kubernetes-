@@ -12,9 +12,10 @@
 //
 // Bewusst NodeTracerProvider statt @opentelemetry/sdk-node: NodeSDK zieht
 // Metrics-, Logs-, gRPC-, Protobuf-, Zipkin- und Prometheus-Exporter mit, die
-// hier keiner nutzt. Ohne sie ist node_modules ~40 % kleiner. Die
-// Resource-Detektoren unten entsprechen den NodeSDK-Defaults, Sampler und
-// Batch-Parameter liest der Provider weiterhin aus den OTEL_*-Env-Vars.
+// hier keiner nutzt. Ohne sie schrumpft node_modules im Image von 60 auf
+// 48 MB. Die Resource-Detektoren unten entsprechen den NodeSDK-Defaults,
+// Sampler und Batch-Parameter liest der Provider weiterhin aus den
+// OTEL_*-Env-Vars.
 async function startTracing() {
   const [
     { NodeTracerProvider },
