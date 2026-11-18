@@ -1,10 +1,21 @@
 # syntax=docker/dockerfile:1
 
+# Basis-Images per Digest gepinnt: reproduzierbare Builds, und ein neues
+# Basis-Image kommt nur ueber einen sichtbaren Diff ins Repo statt still ueber
+# ":latest". Aktuellen Digest holen mit:
+#   docker buildx imagetools inspect <image>:<tag> --format '{{.Manifest.Digest}}'
+
 # --- Dependencies (nur Produktions-Deps, cache-freundlich getrennt vom Quellcode) ---
-FROM registry.access.redhat.com/ubi10/nodejs-24:latest AS deps
+FROM registry.access.redhat.com/ubi10/nodejs-24:latest@sha256:6cd9a91dbfbdba836beb153f2ed6ce46b418487d47b3cd5343511d4fa23a1ac4 AS deps
 WORKDIR /opt/app-root/src
 COPY package.json package-lock.json ./
-RUN --mount=type=cache,target=/opt/app-root/src/.npm,uid=1001,gid=0 npm ci --omit=dev
+# --ignore-scripts: preinstall/postinstall-Skripte aus Abhaengigkeiten laufen
+# nicht. Keine der Produktions-Deps braucht eines, und ein kompromittiertes
+# Paket kann so beim Build keinen Code ausfuehren.
+RUN --mount=type=cache,target=/opt/app-root/src/.npm,uid=1001,gid=0 npm ci --omit=dev --ignore-scripts
+# Leeres Verzeichnis fuer den V8-Compile-Cache, wird unten mit Besitzer 1000
+# ins Runtime-Image kopiert (siehe dort).
+RUN mkdir /tmp/empty-compile-cache
 
 # --- Runtime ---
 # Red Hat UBI10 statt node:24-slim/Distroless (siehe Dockerfile-Distroless):
@@ -14,20 +25,32 @@ RUN --mount=type=cache,target=/opt/app-root/src/.npm,uid=1001,gid=0 npm ci --omi
 # Debug-Faehigkeit per "kubectl exec ... bash". "-minimal"-Variante spart
 # gegenueber dem vollen Builder-Image die s2i-/Build-Tools, die zur Laufzeit
 # nicht mehr gebraucht werden.
-FROM registry.access.redhat.com/ubi10/nodejs-24-minimal:latest
+FROM registry.access.redhat.com/ubi10/nodejs-24-minimal:latest@sha256:8320fe31733c95aef8da1b86e38b21aa67b590af81391f37049a2b04fd190f15
+
+# Das Minimal-Image bringt npm, npx und nodemon mit. Zur Laufzeit braucht die
+# App keins davon, sie waeren nur zusaetzliche Werkzeuge fuer einen
+# Angreifer im Container. rpm -e arbeitet offline, die Symlinks aus dem
+# alternatives-Mechanismus bleiben dabei haengen und werden extra entfernt.
+USER 0
+RUN rpm -e nodejs24-npm nodejs-nodemon && rm -f /usr/bin/npm /usr/bin/npx
+
 # WORKDIR bewusst /opt/app-root/src statt /app: eigenes Verzeichnis wie /app
 # koennte der Default-User (UID 1001, arbitrary-uid-Konvention) nicht
 # anlegen, da "/" nicht gruppen-beschreibbar ist - /opt/app-root/src ist im
 # Basisimage bereits fuer GID 0 beschreibbar vorbereitet.
 WORKDIR /opt/app-root/src
-COPY --from=deps --chown=1000:1000 /opt/app-root/src/node_modules ./node_modules
-COPY --chown=1000:1000 package.json ./
-COPY --chown=1000:1000 src ./src
+# Code und Abhaengigkeiten gehoeren root und sind fuer UID 1000 nur lesbar.
+# Die App kann sich so nicht selbst veraendern, auch ohne
+# readOnlyRootFilesystem (z.B. bei "docker run"). Einzige Ausnahme ist das
+# Compile-Cache-Verzeichnis, das der Warm-up-Lauf unten als UID 1000 fuellt.
+COPY --from=deps --chown=0:0 /opt/app-root/src/node_modules ./node_modules
+COPY package.json ./
+COPY src ./src
+COPY --from=deps --chown=1000:1000 /tmp/empty-compile-cache ./.node-compile-cache
 
 # Image-Default ist UID 1001/GID 0 (OpenShift-"arbitrary uid"-Konvention).
-# Hier stattdessen fest auf UID/GID 1000, damit runAsUser/fsGroup in
-# chart/values.yaml mit dem Dateibesitz der COPY --chown-Befehle oben
-# uebereinstimmen.
+# Hier stattdessen fest auf UID/GID 1000, passend zu runAsUser/fsGroup in
+# chart/values.yaml und zum Besitz des Compile-Cache-Verzeichnisses.
 USER 1000:1000
 EXPOSE 8080 8081
 ENV NODE_ENV=production
@@ -42,7 +65,7 @@ ENV NODE_ENV=production
 # Unpassende Eintraege verwirft Node stillschweigend (kein Fehler, nur kein
 # Gewinn). Zur Laufzeit ist das Verzeichnis per readOnlyRootFilesystem
 # schreibgeschuetzt - Node liest dann nur und ueberspringt das Schreiben.
-ENV NODE_COMPILE_CACHE=/opt/app-root/src/node_modules/.cache/node-compile-cache
+ENV NODE_COMPILE_CACHE=/opt/app-root/src/.node-compile-cache
 RUN ["node", "--input-type=module", "-e", "process.env.OTEL_SDK_DISABLED = 'false'; await import('./src/tracing.js'); await import('./src/server.js'); process.kill(process.pid, 'SIGTERM');"]
 
 # Eigenes ENTRYPOINT statt des s2i-"container-entrypoint"-Wrappers des
