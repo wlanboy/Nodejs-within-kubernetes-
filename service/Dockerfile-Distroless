@@ -1,14 +1,22 @@
 # syntax=docker/dockerfile:1
 #
-# Alternative zu Dockerfile (UBI10): minimale Angriffsflaeche statt
-# RHEL-Support/CVE-Tracking. Build mit:
+# Default-Image der CI (.github/workflows/dockerpublish.yml): minimale
+# Angriffsflaeche und kleineres Image statt RHEL-Support/CVE-Tracking.
+# Alternative mit Shell und Red-Hat-Basis siehe Dockerfile (UBI10).
+# Build mit:
 #   docker build -f service/Dockerfile-Distroless -t nodejs-hello-world:distroless service/
+#
+# Basis-Images per Digest gepinnt, Begruendung siehe Dockerfile.
 
 # --- Dependencies (nur Produktions-Deps, cache-freundlich getrennt vom Quellcode) ---
-FROM node:24-slim AS deps
+FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
+# --ignore-scripts: keine Install-Skripte aus Abhaengigkeiten, siehe Dockerfile
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts
+# Leeres Verzeichnis fuer den V8-Compile-Cache. Im Runtime-Image gibt es kein
+# mkdir, deshalb wird es von hier mit Besitzer 1000 kopiert.
+RUN mkdir /tmp/empty-compile-cache
 
 # --- Runtime ---
 # Distroless statt node:24-slim: enthaelt nur die Node-Runtime und noetige
@@ -18,17 +26,19 @@ RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
 # "kubectl exec ... sh" mehr moeglich.
 # Fuer Debugging "kubectl debug" mit einem Ephemeral-Container verwenden.
 # Debian-13-basiert wie der Builder auf glibc.
-FROM gcr.io/distroless/nodejs24-debian13:nonroot
+FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:6abfcb367ebc291572c774c1592a986be2ab26a2486f73093401327495a5962a
 WORKDIR /app
-COPY --from=deps --chown=1000:1000 /app/node_modules ./node_modules
-COPY --chown=1000:1000 package.json ./
-COPY --chown=1000:1000 src ./src
+# Code und Abhaengigkeiten gehoeren root und sind fuer UID 1000 nur lesbar,
+# nur das Compile-Cache-Verzeichnis gehoert 1000 (Details siehe Dockerfile).
+COPY --from=deps --chown=0:0 /app/node_modules ./node_modules
+COPY package.json ./
+COPY src ./src
+COPY --from=deps --chown=1000:1000 /tmp/empty-compile-cache ./.node-compile-cache
 
-# Kein chown-Befehl verfuegbar (kein Shell im Image) - Dateibesitz kommt
-# bereits aus den --chown-Flags der COPY-Befehle oben. USER ueberschreibt
-# hier numerisch den image-eigenen "nonroot"-Default-User (UID/GID 65532)
-# auf UID/GID 1000, damit runAsUser/fsGroup in chart/values.yaml mit dem
-# Dateibesitz uebereinstimmen; funktioniert ohne /etc/passwd-Eintrag.
+# USER ueberschreibt numerisch den image-eigenen "nonroot"-Default-User
+# (UID/GID 65532) auf UID/GID 1000, passend zu runAsUser/fsGroup in
+# chart/values.yaml und zum Besitz des Compile-Cache-Verzeichnisses;
+# funktioniert ohne /etc/passwd-Eintrag.
 USER 1000:1000
 EXPOSE 8080 8081
 ENV NODE_ENV=production
@@ -36,7 +46,7 @@ ENV NODE_ENV=production
 # V8-Compile-Cache zur Build-Zeit erzeugen, Details siehe Dockerfile (UBI10).
 # Exec-Form mit absolutem Node-Pfad, da das Image weder Shell noch Node im
 # PATH mitbringt.
-ENV NODE_COMPILE_CACHE=/app/node_modules/.cache/node-compile-cache
+ENV NODE_COMPILE_CACHE=/app/.node-compile-cache
 RUN ["/nodejs/bin/node", "--input-type=module", "-e", "process.env.OTEL_SDK_DISABLED = 'false'; await import('./src/tracing.js'); await import('./src/server.js'); process.kill(process.pid, 'SIGTERM');"]
 
 # Kein eigenes ENTRYPOINT noetig: das Distroless-Image setzt es bereits auf
