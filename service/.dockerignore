@@ -1,5 +1,7 @@
-.git
-.gitignore
-node_modules
-npm-debug.log*
-*.md
+# Allowlist: alles ausschliessen und nur freigeben, was der Build braucht.
+# So landen neue Dateien wie .env, Editor-Ordner oder lokale Logs nie im
+# Build-Context, auch wenn hier niemand an sie gedacht hat.
+*
+!package.json
+!package-lock.json
+!src/
