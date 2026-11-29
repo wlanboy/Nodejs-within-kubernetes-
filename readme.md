@@ -6,6 +6,13 @@ Management-Port. Ziel sind wenig Speicher, wenig CPU und ein schneller Start
 in Kubernetes. Der Service läuft hinter einem Istio-Sidecar, aber genauso
 lokal.
 
+Die Verzeichnisse haben eigene Erklärungen:
+
+| Datei | Inhalt |
+|---|---|
+| [service/service.md](service/service.md) | Node.js-Service, Endpunkte, beide Dockerfiles Schritt für Schritt, Verteilung der Node-Einstellungen, Build |
+| [chart/chart.md](chart/chart.md) | Helm-Chart mit allen Values und Templates, Probes, Ressourcen, PDB, Istio-Zugriff, Helm-Befehle |
+
 ## Deploy
 
 ```bash
@@ -81,37 +88,15 @@ verworfen: Mit OTel aus startet es langsamer (82 statt 66 ms), weil das
 3-MB-Bundle auch den nie geladenen OTel-Code parst, und Bundling kann die
 Modul-Hooks der OTel-Instrumentierung brechen.
 
-### `service/Dockerfile-Distroless` (Default)
+Die einzelnen Schritte beider Dockerfiles, ihre Unterschiede und die Build-Befehle erklärt
+[service/service.md](service/service.md#dockerfile-schritt-für-schritt).
 
-| Entscheidung | Begründung |
-|---|---|
-| `node:24-slim` als Builder-Stage `deps` statt `node:24-alpine` | Alpine nutzt musl statt glibc, und native npm-Addons machen damit gern Ärger. `slim` basiert auf Debian mit glibc und ist trotzdem deutlich kleiner als das volle `node:24`-Image, weil Build-Toolchain und Doku fehlen. |
-| `gcr.io/distroless/nodejs24-debian13:nonroot` als Runtime-Stage | Enthält nur die Node-Runtime und die nötigen System-Libraries. Keine Shell, kein Paketmanager, keine Coreutils. Gemessene Basis-Größen: ~214 MB Distroless, ~332 MB `node:24-slim`, ~343 MB `ubi10/nodejs-24-minimal`. Der Preis ist, dass `kubectl exec ... sh` nicht mehr geht. Zum Debuggen lokal kurz auf den Tag `:debug-nonroot` wechseln oder `kubectl debug` mit einem Ephemeral-Container nutzen. |
-| `COPY --chown=...` statt `RUN chown` | Ohne Shell gibt es im finalen Image kein `chown`. BuildKit setzt den Besitz direkt beim `COPY`, `0:0` für Code und `node_modules`, `1000:1000` nur für den Compile-Cache. |
-| `USER 1000:1000`, numerisch | Das Distroless-Image nutzt den User `nonroot` mit UID und GID 65532. 1000:1000 passt zu `runAsUser` und `fsGroup` im Pod-SecurityContext in [chart/values.yaml](chart/values.yaml) und zum Besitz des Compile-Cache-Verzeichnisses. Numerisch klappt das auch ohne Eintrag in `/etc/passwd`. |
-| `CMD` statt eigenem `ENTRYPOINT` | Das Distroless-Image setzt `ENTRYPOINT` schon auf die eingebettete Node-Binary. Node läuft damit direkt als PID 1 und bekommt `SIGTERM` ohne Shell-Wrapper. `CMD ["--import", "./src/tracing.js", "src/server.js"]` liefert nur die Argumente. |
-
-### `service/Dockerfile` (UBI10, Alternative)
-
-| Entscheidung | Begründung |
-|---|---|
-| Zweistufiger Build, `deps` und Runtime | `npm ci --omit=dev --ignore-scripts` läuft in einer eigenen Stage. Solange sich `package.json` und `package-lock.json` nicht ändern, greift das Layer-Caching, und eine Änderung am Quellcode löst kein neues `npm ci` aus. |
-| `registry.access.redhat.com/ubi10/nodejs-24` als Builder-Stage `deps` | Volles Builder-Image mit `npm` und Build-Toolchain auf RHEL 10 mit glibc. `--mount=type=cache,target=/opt/app-root/src/.npm,uid=1001,gid=0` legt den npm-Cache in einen BuildKit-Cache-Mount, passend zum Default-User UID 1001 dieses Images. Das leere Cache-Verzeichnis heißt `/tmp/empty-compile-cache`, weil das Builder-Image unter `/tmp/node-compile-cache` schon den Compile-Cache von npm selbst ablegt. Der darf nicht ins Runtime-Image. |
-| `registry.access.redhat.com/ubi10/nodejs-24-minimal` als Runtime-Stage | Dieselbe RHEL-10-Basis wie der Builder, aber ohne die s2i- und Build-Tools. `bash` und Coreutils sind noch da. Die Angriffsfläche ist größer als bei `Dockerfile-Distroless`, dafür kann man per `kubectl exec ... bash` debuggen, und Red Hat patcht die Basis-Libraries. |
-| `USER 0` für `rpm -e` | Entfernt `npm`, `npx` und `nodemon`, siehe Optimierungen oben. Danach schaltet `USER 1000:1000` wieder auf den unprivilegierten User. |
-| `WORKDIR /opt/app-root/src` statt `/app` | Der Default-User des Images hat UID 1001 und nach OpenShift-"arbitrary uid"-Konvention GID 0. Er könnte `/app` nicht anlegen, weil `/` nicht gruppen-beschreibbar ist. `/opt/app-root/src` ist im Image schon für GID 0 beschreibbar. |
-| `COPY` mit Besitzer `root`, Cache mit `1000:1000` | Code und `node_modules` sind für die App nur lesbar. Der Compile-Cache gehört 1000:1000, passend zu `runAsUser` und `fsGroup` im Pod-SecurityContext in [chart/values.yaml](chart/values.yaml). |
-| `USER 1000:1000`, numerisch | Überschreibt den Default-User UID 1001 aus demselben Grund. |
-| Eigenes `ENTRYPOINT` statt des s2i-Wrappers `container-entrypoint` | Der Wrapper im Basis-Image reicht nur per `exec` durch. Das stört PID 1 und Signal-Handling nicht, ist für einen Build ohne s2i aber überflüssig. `ENTRYPOINT ["node", "--import", "./src/tracing.js", "src/server.js"]` sagt direkt, was läuft. `--import` lädt `tracing.js` vor `server.js`, damit die OTel-HTTP-Instrumentation das `http`-Modul patcht, bevor `server.js` es importiert. |
-| `EXPOSE 8080 8081` | Application-Port 8080 und Management-Port 8081 sind getrennt, siehe unten. |
-
-Ich habe beide Varianten lokal gebaut und getestet: mit
-`readOnlyRootFilesystem` via `docker run --read-only --tmpfs /tmp`, gegen
-`/hello` und `/health/readiness`, als `USER 1000:1000` und auf sauberen
-`SIGTERM`-Shutdown mit Exit-Code 0. Die UBI-Variante zusätzlich mit
-aktiviertem OTel gegen einen lokalen OTLP-Empfänger: Spans kommen mit
-`service.name`, Host- und Prozess-Attributen an, ein eingehender
-`traceparent` wird übernommen.
+Ich habe beide Varianten lokal gebaut und mit `readOnlyRootFilesystem` via
+`docker run --read-only --tmpfs /tmp` getestet, als `USER 1000:1000`, gegen
+`/hello` und `/health/readiness` und auf sauberen `SIGTERM`-Shutdown mit
+Exit-Code 0. Die UBI-Variante lief zusätzlich mit aktiviertem OTel gegen einen
+lokalen OTLP-Empfänger. Die Spans kamen mit `service.name`, Host- und
+Prozess-Attributen an, und ein eingehender `traceparent` wurde übernommen.
 
 ---
 
@@ -123,13 +108,8 @@ Wie im Java-Referenzprojekt laufen Health und Metrics auf einem eigenen Port,
 nicht. Probes und Prometheus erreichen ihn direkt an der Pod-IP, Prometheus
 findet ihn über die Annotation `prometheus.io/port`.
 
-| Endpoint | Port | Zweck |
-|---|---|---|
-| `GET /hello` | 8080 | Zählt einen Counter hoch, analog `HelloController#hello` |
-| `GET /cpu?key=...` | 8080 | Idempotency-Key-Pattern. Derselbe `key` liefert immer denselben, einmal vergebenen Wert. |
-| `GET /health/liveness` | 8081 | Immer `200`, solange der Event-Loop läuft. Bleibt auch während des Shutdowns `UP`, sonst würde Kubernetes einen Pod per Liveness-Kill beenden, der ohnehin gerade herunterfährt. |
-| `GET /health/readiness` | 8081 | `200`, sobald beide Server lauschen. Wechselt auf `503`, sobald `SIGTERM` oder `SIGINT` ankommt. Der Endpoint-Controller schickt dann keinen neuen Traffic mehr. |
-| `GET /metrics` | 8081 | Prometheus-Textformat via `prom-client`, Default-Node-Metriken plus `nodejs_hello_world_hello_requests_total` |
+Alle Endpunkte mit Port und Antwort listet
+[service/service.md](service/service.md#anwendung).
 
 ### Graceful Shutdown
 
@@ -185,20 +165,5 @@ Java-Referenzprojekt. Für Node weicht der Chart an drei Stellen ab.
 - `readOnlyRootFilesystem: true` bleibt. Ein `emptyDir` ist nur auf `/tmp`
   gemountet, für Abhängigkeiten, die dort temporäre Dateien schreiben.
 
-| Ressource | Zweck |
-|---|---|
-| `templates/deployment.yaml` | Deployment mit RollingUpdate `maxUnavailable: 0`, Pod-AntiAffinity über Nodes, non-root `securityContext` für Pod und Container, Startup-, Readiness- und Liveness-Probes gegen den Management-Port, `preStop`-Sleep, Requests und Limits. |
-| `templates/service.yaml` | `ClusterIP`-Service, der nur den Application-Port 8080 exponiert. Der Management-Port bleibt außen vor. |
-| `templates/poddisruptionbudget.yaml` | Begrenzt gleichzeitige freiwillige Disruptions wie Node-Drain oder Autoscaler-Downscale. Gegen Crashes und OOM-Kills hilft es nicht. |
-| `templates/gateway.yaml` | Istio `Gateway`, nur bei `istio.gateway.enabled: true`. Bindet den vorhandenen `istio-ingressgateway`-Service per `spec.selector` an den Hostnamen aus `istio.host`. |
-| `templates/virtualservice.yaml` | Istio `VirtualService`, routet Traffic für `istio.host` vom Gateway auf den Application-Port des `Service`. |
-
-### Zugriff über den Istio Ingress Gateway
-
-`istio.host` steht per Default auf `nodejs-hello-world.localhost`. Die meisten
-Resolver lösen diese TLD nach RFC 6761 auf `127.0.0.1` auf, ein Eintrag in
-`/etc/hosts` ist nicht nötig:
-
-```bash
-curl http://nodejs-hello-world.localhost:80/hello
-```
+Jedes Template, alle Values, die Helm-Befehle und den Zugriff über das Istio-Gateway erklärt
+[chart/chart.md](chart/chart.md).
