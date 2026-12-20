@@ -12,6 +12,14 @@ Die Verzeichnisse haben eigene Erklärungen:
 |---|---|
 | [service/service.md](service/service.md) | Node.js-Service, Endpunkte, beide Dockerfiles Schritt für Schritt, Verteilung der Node-Einstellungen, Build |
 | [chart/chart.md](chart/chart.md) | Helm-Chart mit allen Values und Templates, Probes, Ressourcen, PDB, Istio-Zugriff, Helm-Befehle |
+| [docs/api.md](docs/api.md) | Endpunkte `/hello` und `/cpu`, Statuscodes, Idempotency-Store |
+| [docs/health-und-shutdown.md](docs/health-und-shutdown.md) | Management-Port, Probes, Graceful Shutdown, Keep-Alive |
+| [docs/observability.md](docs/observability.md) | Logging, Prometheus-Metriken, OpenTelemetry-Tracing |
+| [docs/docker-image.md](docs/docker-image.md) | UBI- und Distroless-Image, Härtung, Startzeit |
+| [docs/node-tuning.md](docs/node-tuning.md) | Heap-Limit, Thread-Pool, Compile-Cache |
+| [docs/sicherheit.md](docs/sicherheit.md) | Security-Context, Image, Netzwerk, bekannte Lücken |
+| [docs/istio-und-netzwerk.md](docs/istio-und-netzwerk.md) | Ports, Sidecar, Gateway, VirtualService |
+| [docs/ci-cd.md](docs/ci-cd.md) | GitHub-Workflow, Deployment, Image-Updates |
 
 ## Deploy
 
