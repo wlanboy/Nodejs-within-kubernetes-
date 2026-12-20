@@ -22,8 +22,8 @@ jobs:
         username: ${{ secrets.DOCKER_USERNAME }}
         password: ${{ secrets.DOCKER_PASSWORD }}
     - name: Build the Docker image
-      # Distroless ist der Default (kleiner, keine Shell). Fuer die
-      # UBI10-Variante "-f service/Dockerfile-Distroless" weglassen, siehe readme.md.
+      # UBI10 ist der Default. Fuer die Distroless-Variante (kleiner, keine
+      # Shell) "-f service/Dockerfile-Distroless" verwenden, siehe readme.md.
       run: docker build -f service/Dockerfile -t wlanboy/nodejs-hello-world:latest ./service
     - name: Docker Push
       run: docker push wlanboy/nodejs-hello-world:latest

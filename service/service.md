@@ -36,7 +36,7 @@ HTTP-Server in einem Prozess.
 | Endpoint | Port | Antwort |
 |---|---|---|
 | `GET /hello` | 8080 | erhöht Zähler und Metrik `nodejs_hello_world_hello_requests_total`, liefert `{"message": "Hello, World!", "count": n}` |
-| `GET /cpu?key=...` | 8080 | Idempotency-Key-Pattern. Derselbe `key` liefert immer denselben, beim ersten Aufruf vergebenen Wert als `{"key": ..., "value": n}`. Ohne `key` antwortet die App mit 400. |
+| `GET /cpu?key=...` | 8080 | Idempotency-Key-Pattern. Derselbe `key` liefert immer denselben, beim ersten Aufruf vergebenen Wert als `{"key": ..., "value": n}`. Ohne `key` oder mit einem `key` über 128 Zeichen antwortet die App mit 400. Sind schon `IDEMPOTENCY_MAX_KEYS` Keys gespeichert, antwortet sie auf neue Keys mit 429, bekannte Keys liefern weiter ihren Wert. Der Name `/cpu` ist historisch, der Endpoint erzeugt keine CPU-Last. |
 | `GET /health/liveness` | 8081 | immer 200 mit `{"status": "UP"}`, solange der Event-Loop läuft, auch während des Shutdowns |
 | `GET /health/readiness` | 8081 | 200 mit `status` und `components`, wenn alle registrierten Health-Checks `UP` melden, sonst 503 |
 | `GET /metrics` | 8081 | Prometheus-Textformat aus `@prometheus-io/client` |
@@ -70,6 +70,7 @@ App nicht.
 | `KEEP_ALIVE_TIMEOUT_MS` | `65000` | `keepAliveTimeout` beider Server, muss über dem Idle-Timeout des Envoy-Sidecars liegen |
 | `HEADERS_TIMEOUT_MS` | `66000` | `headersTimeout` beider Server, muss über `keepAliveTimeout` liegen |
 | `LOG_LEVEL` | `info` | Log-Level von pino |
+| `IDEMPOTENCY_MAX_KEYS` | `10000` | Obergrenze für gespeicherte Keys von `/cpu`, schützt den Heap |
 | `OTEL_SDK_DISABLED` | nicht gesetzt, Tracing also an | bei `true` lädt `tracing.js` keine OTel-Pakete |
 | `OTEL_SERVICE_NAME` | `nodejs-hello-world` | `service.name` der Spans |
 
@@ -99,7 +100,7 @@ OTel-Abhängigkeitsbaum deshalb gar nicht. `--import ./src/tracing.js` lädt die
 ## Abhängigkeiten
 
 Die [package.json](package.json) setzt `"type": "module"`, `"main": "src/server.js"` und
-`"engines": {"node": ">=22"}`. Das Skript `start` führt `node src/server.js` aus, ohne
+`"engines": {"node": ">=24"}`. Das Skript `start` führt `node src/server.js` aus, ohne
 `--import ./src/tracing.js`.
 
 | Paket | Version | Zweck |
@@ -236,14 +237,14 @@ zeigt auf einen leeren Cache. Die Begründung jeder Einstellung steht in der rea
 Aus dem Hauptverzeichnis des Repos:
 
 ```bash
+# UBI 10 (Default, baut auch die CI)
+docker build -f service/Dockerfile -t wlanboy/nodejs-hello-world:latest service/
+
 # Distroless
 docker build -f service/Dockerfile-Distroless -t wlanboy/nodejs-hello-world:latest service/
-
-# UBI 10
-docker build -f service/Dockerfile -t wlanboy/nodejs-hello-world:latest service/
 ```
 
-Lokal ohne Container, mit Node ab Version 22:
+Lokal ohne Container, mit Node ab Version 24:
 
 ```bash
 cd service
@@ -263,5 +264,5 @@ kubectl exec <pod> -- node -e "console.log(require('v8').getHeapStatistics().hea
 
 Der Workflow [.github/workflows/dockerpublish.yml](../.github/workflows/dockerpublish.yml) baut bei
 Tags auf `*d` oder per `workflow_dispatch` das Image `wlanboy/nodejs-hello-world:latest` und pusht es
-nach Docker Hub. Der Build-Befehl im Workflow nutzt `-f service/Dockerfile`, also die UBI-Variante.
-Der Kommentar darüber und die readme nennen dagegen Distroless als Default der CI.
+nach Docker Hub. Der Build-Befehl im Workflow nutzt `-f service/Dockerfile`, also die UBI-Variante,
+die der Default ist. Für Distroless gehört `-f service/Dockerfile-Distroless` in den Befehl.

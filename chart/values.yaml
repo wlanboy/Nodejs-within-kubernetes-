@@ -8,10 +8,26 @@ image:
   tag: latest
   pullPolicy: Always
 
+# Annotations nutzt nur ein Prometheus ohne Operator (klassische
+# kubernetes_sd-Konfiguration). Mit dem Prometheus Operator stattdessen
+# monitoring.podMonitor.enabled setzen und die Annotations leeren (podAnnotations: {}).
 podAnnotations:
   prometheus.io/scrape: "true"
   prometheus.io/port: "8081"
   prometheus.io/path: "/metrics"
+
+# PodMonitor fuer den Prometheus Operator (CRD monitoring.coreos.com/v1). Er
+# scrapt den benannten Container-Port "management" direkt an der Pod-IP, folgt
+# also ports.management ohne zweiten fest verdrahteten Wert. Der Service
+# exponiert den Management-Port bewusst nicht, daher PodMonitor statt
+# ServiceMonitor. "labels" muss zum podMonitorSelector der Prometheus-Instanz
+# passen, z.B. release: kube-prometheus-stack.
+monitoring:
+  podMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
 
 # Node schliesst seine Verbindungen meist binnen weniger Sekunden. Es gibt
 # keinen Thread- oder Connection-Pool, der wie bei Tomcat leerlaufen muss.

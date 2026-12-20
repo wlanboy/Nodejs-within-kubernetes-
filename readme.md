@@ -53,8 +53,8 @@ sich im Basis-Image und damit im `WORKDIR`.
 
 | Datei | Basis-Image der Runtime-Stage | Wann verwenden |
 |---|---|---|
-| [`service/Dockerfile-Distroless`](service/Dockerfile-Distroless), der Default. Die CI in [dockerpublish.yml](.github/workflows/dockerpublish.yml) baut dieses, lokal mit `docker build -f service/Dockerfile-Distroless -t ... service/` | [Google Distroless](https://github.com/GoogleContainerTools/distroless), `gcr.io/distroless/nodejs24-debian13:nonroot` | Wenn kleine Angriffsfläche und Image-Größe Vorrang haben und kein RHEL-Support nötig ist. Das Image hat keine Shell, `kubectl exec ... sh` geht also nicht. |
-| [`service/Dockerfile`](service/Dockerfile), gebaut mit `docker build service/` | Red Hat UBI10, `registry.access.redhat.com/ubi10/nodejs-24-minimal` | Für OpenShift, bei bestehendem RHEL-Support-Vertrag oder wenn CVE-Patching durch Red Hat und Compliance-Nachweise mehr zählen als Image-Größe. Hat `bash` und Coreutils an Bord. |
+| [`service/Dockerfile`](service/Dockerfile), der Default. Die CI in [dockerpublish.yml](.github/workflows/dockerpublish.yml) baut dieses, lokal mit `docker build -f service/Dockerfile -t ... service/` | Red Hat UBI10, `registry.access.redhat.com/ubi10/nodejs-24-minimal` | Für OpenShift, bei bestehendem RHEL-Support-Vertrag oder wenn CVE-Patching durch Red Hat und Compliance-Nachweise mehr zählen als Image-Größe. Hat `bash` und Coreutils an Bord. |
+| [`service/Dockerfile-Distroless`](service/Dockerfile-Distroless), die Alternative, gebaut mit `docker build -f service/Dockerfile-Distroless -t ... service/` | [Google Distroless](https://github.com/GoogleContainerTools/distroless), `gcr.io/distroless/nodejs24-debian13:nonroot` | Wenn kleine Angriffsfläche und Image-Größe Vorrang haben und kein RHEL-Support nötig ist. Das Image hat keine Shell, `kubectl exec ... sh` geht also nicht. |
 
 Beide bauen zweistufig. Eine Builder-Stage führt `npm ci` aus, die
 Runtime-Stage kopiert nur `node_modules`, `package.json` und `src` und
@@ -69,8 +69,8 @@ erzeugt danach den V8-Compile-Cache.
 | `npm ci --ignore-scripts` | Install-Skripte aus Abhängigkeiten laufen nicht. Ein kompromittiertes Paket kann beim Build keinen Code ausführen. Seit dem OTel-Umbau unten hat keine Produktions-Abhängigkeit mehr ein Install-Skript. |
 | Basis-Images per Digest gepinnt | `image:tag@sha256:...` statt `:latest`. Der Build ist reproduzierbar, und ein neues Basis-Image kommt nur über einen sichtbaren Diff ins Repo. Aktualisiert wird von Hand: `docker buildx imagetools inspect <image>:<tag> --format '{{.Manifest.Digest}}'` liefert den aktuellen Multi-Arch-Digest, der kommt hinter das `@sha256:`. |
 | UBI: `npm`, `npx` und `nodemon` entfernt | `ubi10/nodejs-24-minimal` bringt die Pakete `nodejs24-npm` und `nodejs-nodemon` mit. Die App braucht zur Laufzeit keins davon. `rpm -e` läuft offline, die alternatives-Symlinks unter `/usr/bin` entfernt ein `rm -f`. Das Image wird dadurch nicht kleiner, der Layer mit der geänderten RPM-Datenbank kostet ~11 MB. Es geht um weniger Werkzeuge für einen Angreifer. |
-| `@opentelemetry/sdk-node` durch `sdk-trace-node` ersetzt | `NodeSDK` zieht Metrics-, Logs-, gRPC-, Protobuf-, Zipkin- und Prometheus-Exporter mit, die hier keiner nutzt. [tracing.js](service/src/tracing.js) baut jetzt einen `NodeTracerProvider` mit `BatchSpanProcessor` und OTLP-HTTP-Exporter. Die Resource-Detektoren (env, host, os, process) entsprechen den NodeSDK-Defaults, `OTEL_RESOURCE_ATTRIBUTES` und Sampler-Variablen wirken weiter. Die stabilen OTel-Pakete stehen auf 2.11.0, weil die 0.222.0-Pakete `core` exakt auf diese Version pinnen. Mit 2.12 läge `core` doppelt im Image. |
-| Distroless als Default | Das Image ist 141 MB kleiner als die UBI-Variante. Auf einem Node ohne gecachtes Image bestimmt der Pull die Startzeit des Pods, der Node-Prozess selbst braucht nur ~70 ms. |
+| `@opentelemetry/sdk-node` durch `sdk-trace-node` ersetzt | `NodeSDK` zieht Metrics-, Logs-, gRPC-, Protobuf-, Zipkin- und Prometheus-Exporter mit, die hier keiner nutzt. [tracing.js](service/src/tracing.js) baut jetzt einen `NodeTracerProvider` mit `BatchSpanProcessor` und OTLP-HTTP-Exporter. Die Resource-Detektoren (env, host, os, process) entsprechen den NodeSDK-Defaults, `OTEL_RESOURCE_ATTRIBUTES` und Sampler-Variablen wirken weiter. Die OTel-Pakete stehen auf der 2.x-Linie (stabil 2.12.2, experimentell 0.223.3), weil die 0.223.3-Pakete `core` exakt auf 2.12.2 pinnen. Mit anderen Versionen läge `core` doppelt im Image. Die Linie 0.303 und 3.x hängt von einem neuen Paket `@opentelemetry/sdk-trace` ab und hat noch keinen passenden `sdk-trace-node`. `@opentelemetry/api` bleibt auf 1.9, weil `resources` 2.12 `api` kleiner als 1.10 verlangt. Beim Bump stets `npm ls @opentelemetry/core` prüfen. |
+| Distroless als Alternative | Das Image ist 141 MB kleiner als die UBI-Variante. Auf einem Node ohne gecachtes Image bestimmt der Pull die Startzeit des Pods, der Node-Prozess selbst braucht nur ~70 ms. |
 
 Gemessen vorher und nachher, lokal auf x86_64:
 
@@ -106,7 +106,7 @@ Wie im Java-Referenzprojekt laufen Health und Metrics auf einem eigenen Port,
 8081. Der Kubernetes-`Service` in
 [chart/templates/service.yaml](chart/templates/service.yaml) exponiert ihn
 nicht. Probes und Prometheus erreichen ihn direkt an der Pod-IP, Prometheus
-findet ihn über die Annotation `prometheus.io/port`.
+findet ihn über die Annotation `prometheus.io/port`. Mit dem Prometheus Operator übernimmt das ein `PodMonitor` ([podmonitor.yaml](chart/templates/podmonitor.yaml), `monitoring.podMonitor.enabled`).
 
 Alle Endpunkte mit Port und Antwort listet
 [service/service.md](service/service.md#anwendung).

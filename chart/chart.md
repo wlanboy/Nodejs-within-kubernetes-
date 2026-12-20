@@ -20,6 +20,7 @@ Datei folgt `chart/chart.md` im Java-Referenzprojekt.
 | [templates/gateway.yaml](templates/gateway.yaml) | Istio `Gateway`, abschaltbar |
 | [templates/virtualservice.yaml](templates/virtualservice.yaml) | Istio `VirtualService`, abschaltbar |
 | [templates/poddisruptionbudget.yaml](templates/poddisruptionbudget.yaml) | PodDisruptionBudget, abschaltbar |
+| [templates/podmonitor.yaml](templates/podmonitor.yaml) | Prometheus-Operator-`PodMonitor`, standardmäßig aus |
 | [templates/NOTES.txt](templates/NOTES.txt) | Ausgabe nach `helm install` und `helm upgrade` |
 | [.helmignore](.helmignore) | schließt `.git/`, `.gitignore` und Editor-Backups vom Paket aus |
 
@@ -65,6 +66,18 @@ deshalb `kubectl rollout restart`, siehe [Upgrade](#upgrade).
 | `prometheus.io/port` | `"8081"` | Scrape-Port ist der Management-Port |
 | `prometheus.io/path` | `/metrics` | Pfad des Metrik-Endpunkts |
 
+Die Annotations gelten für ein Prometheus ohne Operator. Mit dem Prometheus Operator gibt es
+stattdessen den [PodMonitor](#podmonitoryaml). Dann `podAnnotations: {}` setzen, sonst scrapen beide.
+
+### Monitoring
+
+| Wert | Default | Wirkung |
+|---|---|---|
+| `monitoring.podMonitor.enabled` | `false` | rendert einen `PodMonitor`, braucht die CRD `monitoring.coreos.com/v1` |
+| `monitoring.podMonitor.interval` | `30s` | Scrape-Intervall |
+| `monitoring.podMonitor.scrapeTimeout` | `10s` | Timeout pro Scrape |
+| `monitoring.podMonitor.labels` | `{}` | zusätzliche Labels, müssen zum `podMonitorSelector` der Prometheus-Instanz passen, z. B. `release: kube-prometheus-stack` |
+
 Istio-Annotations wie `sidecar.istio.io/nativeSidecar` setzt dieses Chart nicht.
 
 ### Pod-Einstellungen und Security-Context
@@ -88,7 +101,7 @@ Istio-Annotations wie `sidecar.istio.io/nativeSidecar` setzt dieses Chart nicht.
 | `ports.management` | `8081` | Container-Port für Health und Metriken, als `MANAGEMENT_PORT` übergeben |
 
 Die App liest beide Ports aus der Umgebung, deshalb lassen sie sich hier wirklich ändern. Die
-Annotation `prometheus.io/port` steht allerdings fest auf `"8081"` und muss dann mitgeändert werden.
+Annotation `prometheus.io/port` steht allerdings fest auf `"8081"` und muss dann mitgeändert werden. Der `PodMonitor` folgt `ports.management` automatisch, weil er den Port über seinen Namen anspricht.
 
 ### Istio
 
@@ -208,6 +221,12 @@ am `Gateway` mit dem Namen `nodejs-hello-world` und leitet allen HTTP-Traffic an
 Helm rendert das PDB nur bei `podDisruptionBudget.enabled: true`. Es setzt `minAvailable` und den
 Selector aus dem Deployment.
 
+### podmonitor.yaml
+
+Helm rendert den `PodMonitor` nur bei `monitoring.podMonitor.enabled: true`. Er wählt die Pods über
+die Selector-Labels und scrapt den benannten Container-Port `management` auf `/metrics`. Ein
+`ServiceMonitor` käme nicht in Frage, weil der Service den Management-Port nicht exponiert.
+
 ### NOTES.txt
 
 Nach `helm install` und `helm upgrade` gibt Helm den Namespace aus, den Befehl für
@@ -268,7 +287,7 @@ Die Beispiele nutzen Release-Name und Namespace `nodejs-hello-world` wie die rea
 ### Vorbereitung
 
 ```bash
-docker build -f service/Dockerfile-Distroless -t wlanboy/nodejs-hello-world:latest service/
+docker build -f service/Dockerfile -t wlanboy/nodejs-hello-world:latest service/
 
 helm lint chart
 helm template nodejs-hello-world chart

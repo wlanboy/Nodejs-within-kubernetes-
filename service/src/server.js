@@ -106,7 +106,7 @@ const appServer = http.createServer(
   }),
 );
 
-const managementServer = http.createServer(async (req, res) => {
+async function handleManagement(req, res) {
   const url = new URL(req.url, `http://${req.headers.host ?? 'localhost'}`);
 
   if (req.method === 'GET' && url.pathname === '/health/liveness') {
@@ -121,12 +121,29 @@ const managementServer = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/metrics') {
+    const metrics = await register.metrics();
     res.writeHead(200, { 'Content-Type': register.contentType });
-    res.end(await register.metrics());
+    res.end(metrics);
     return;
   }
 
   notFound(res);
+}
+
+// Ein Fehler in einem Handler (z.B. register.metrics()) soll nur diese eine
+// Anfrage mit 500 beantworten. Als unhandledRejection wuerde er den ganzen
+// Prozess ueber shutdown() beenden und damit den Pod neu starten.
+const managementServer = http.createServer(async (req, res) => {
+  try {
+    await handleManagement(req, res);
+  } catch (err) {
+    logger.error({ err, path: req.url }, 'management request failed');
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: 'internal error' });
+    } else {
+      res.destroy();
+    }
+  }
 });
 
 for (const server of [appServer, managementServer]) {
