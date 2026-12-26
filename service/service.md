@@ -20,6 +20,7 @@ Die Optimierungen mit Messwerten, den Graceful Shutdown und das Node-/V8-Tuning 
 | [src/hello.js](src/hello.js) | Routen `/hello` und `/cpu` mit Zähler und Idempotency-Store |
 | [src/logger.js](src/logger.js) | JSON-Logger mit pino |
 | [src/tracing.js](src/tracing.js) | OpenTelemetry-Tracing, wird per `--import` vor `server.js` geladen |
+| [src/llms.txt](src/llms.txt) | Projektbeschreibung für LLMs, ausgeliefert unter `GET /llms.txt` |
 
 ## Anwendung
 
@@ -37,6 +38,7 @@ HTTP-Server in einem Prozess.
 |---|---|---|
 | `GET /hello` | 8080 | erhöht Zähler und Metrik `nodejs_hello_world_hello_requests_total`, liefert `{"message": "Hello, World!", "count": n}` |
 | `GET /cpu?key=...` | 8080 | Idempotency-Key-Pattern. Derselbe `key` liefert immer denselben, beim ersten Aufruf vergebenen Wert als `{"key": ..., "value": n}`. Ohne `key` oder mit einem `key` über 128 Zeichen antwortet die App mit 400. Sind schon `IDEMPOTENCY_MAX_KEYS` Keys gespeichert, antwortet sie auf neue Keys mit 429, bekannte Keys liefern weiter ihren Wert. Der Name `/cpu` ist historisch, der Endpoint erzeugt keine CPU-Last. |
+| `GET /llms.txt` | 8080 | Projektbeschreibung für LLMs aus `src/llms.txt` als `text/plain`, beim Start einmal gelesen |
 | `GET /health/liveness` | 8081 | immer 200 mit `{"status": "UP"}`, solange der Event-Loop läuft, auch während des Shutdowns |
 | `GET /health/readiness` | 8081 | 200 mit `status` und `components`, wenn alle registrierten Health-Checks `UP` melden, sonst 503 |
 | `GET /metrics` | 8081 | Prometheus-Textformat aus `@prometheus-io/client` |

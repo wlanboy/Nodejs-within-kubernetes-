@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { collectDefaultMetrics, register } from '@prometheus-io/client';
@@ -98,10 +99,23 @@ function withRequestLogging(handler) {
   };
 }
 
+// llms.txt liegt neben server.js unter src/ und kommt so ohne eigenes COPY ins Image.
+// Einmal beim Start gelesen, die Datei aendert sich zur Laufzeit nicht.
+const LLMS_TXT = readFileSync(new URL('./llms.txt', import.meta.url));
+
+function sendLlmsTxt(res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Length': LLMS_TXT.length,
+  });
+  res.end(LLMS_TXT);
+}
+
 const appServer = http.createServer(
   withRequestLogging((req, res) => {
     const url = new URL(req.url, `http://${req.headers.host ?? 'localhost'}`);
     if (handleHelloRoutes(req, res, url, sendJson)) return;
+    if (req.method === 'GET' && url.pathname === '/llms.txt') return sendLlmsTxt(res);
     notFound(res);
   }),
 );

@@ -119,6 +119,9 @@ findet ihn über die Annotation `prometheus.io/port`. Mit dem Prometheus Operato
 Alle Endpunkte mit Port und Antwort listet
 [service/service.md](service/service.md#anwendung).
 
+`GET /llms.txt` auf dem Application-Port liefert eine Projektbeschreibung für LLMs als `text/plain`.
+Die Quelle ist [service/src/llms.txt](service/src/llms.txt).
+
 ### Graceful Shutdown
 
 Node läuft pro Prozess single-threaded. Anders als bei Tomcat oder Spring

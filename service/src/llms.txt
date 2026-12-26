@@ -1,0 +1,40 @@
+# Nodejs-within-kubernetes-
+
+> Minimaler Node.js-REST-Service mit `GET /hello` und `GET /cpu?key=...`, gebaut für wenig Speicher, wenig CPU und schnellen Start in Kubernetes.
+
+Der Service nutzt nur `node:http` ohne Web-Framework und startet zwei HTTP-Server in einem Prozess. Der Application-Port (Default 8080) bedient die API, der Management-Port (Default 8081) Liveness, Readiness und Prometheus-Metriken. Logs gehen als JSON über pino auf stdout, Tracing läuft über OpenTelemetry.
+
+Start lokal mit `npm start` im Ordner `service/`, im Cluster per Helm-Chart unter `chart/` hinter einem Istio-Sidecar. Umgebungsvariablen: `PORT`, `MANAGEMENT_PORT`, `SHUTDOWN_TIMEOUT_MS`, `KEEP_ALIVE_TIMEOUT_MS`, `HEADERS_TIMEOUT_MS`, `IDEMPOTENCY_MAX_KEYS`, `LOG_LEVEL`, `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME` und die übrigen `OTEL_*`-Variablen.
+
+## API
+
+Application-Port 8080:
+
+- `GET /hello`: erhöht einen Zähler pro Prozess, Antwort `{"message": "Hello, World!", "count": n}`.
+- `GET /cpu?key=...`: Idempotency-Key-Pattern, derselbe `key` liefert immer denselben Wert als `{"key": "...", "value": n}`. `400` ohne `key` oder bei mehr als 128 Zeichen, `429` wenn der Store `IDEMPOTENCY_MAX_KEYS` Keys hält. Erzeugt trotz des Namens keine CPU-Last.
+- `GET /llms.txt`: diese Datei als `text/plain`.
+
+Management-Port 8081:
+
+- `GET /health/liveness`: immer `200` mit `{"status": "UP"}`, solange der Prozess läuft.
+- `GET /health/readiness`: `200` mit `status` und `components`, wenn alle Health-Checks `UP` melden, sonst `503` (auch ab dem ersten SIGTERM).
+- `GET /metrics`: Prometheus-Textformat, Default-Metriken mit Präfix `nodejs_hello_world_` und Zähler `nodejs_hello_world_hello_requests_total`.
+
+Andere Pfade liefern `404` mit `{"error": "not found"}`.
+
+## Dokumentation
+
+- [readme.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/readme.md): Überblick, Deploy, Docker-Image, Ports, Graceful Shutdown
+- [docs/api.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/docs/api.md): Endpunkte `/hello` und `/cpu`, Statuscodes, Idempotency-Store
+- [docs/health-und-shutdown.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/docs/health-und-shutdown.md): Management-Port, Probes, Graceful Shutdown, Keep-Alive
+- [docs/observability.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/docs/observability.md): Logging, Prometheus-Metriken, OpenTelemetry-Tracing
+- [service/service.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/service/service.md): Code, Abhängigkeiten und beide Dockerfiles Schritt für Schritt
+- [chart/chart.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/chart/chart.md): Helm-Chart mit Values, Probes, Ressourcen und Istio
+
+## Optional
+
+- [docs/docker-image.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/docs/docker-image.md): UBI- und Distroless-Image, Härtung, Startzeit
+- [docs/node-tuning.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/docs/node-tuning.md): Heap-Limit, Thread-Pool, Compile-Cache
+- [docs/sicherheit.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/docs/sicherheit.md): Security-Context, Image, Netzwerk
+- [docs/istio-und-netzwerk.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/docs/istio-und-netzwerk.md): Ports, Sidecar, Gateway, VirtualService
+- [docs/ci-cd.md](https://github.com/wlanboy/Nodejs-within-kubernetes-/blob/main/docs/ci-cd.md): GitHub-Workflow, Deployment, Image-Updates
