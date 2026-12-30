@@ -37,6 +37,6 @@ Das [PodMonitor-Template](../chart/templates/podmonitor.yaml) scrapt den benannt
 | `OTEL_SERVICE_NAME` | Service-Name in den Spans |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP-Collector, im Chart `http://otel-collector.observability.svc.cluster.local:4318` |
 
-Aufbau: `NodeTracerProvider` mit `BatchSpanProcessor` und OTLP-HTTP-Exporter, dazu `HttpInstrumentation`. Das ist bewusst nicht `@opentelemetry/sdk-node`, das Metrics-, Logs-, gRPC- und Zipkin-Exporter mitbrächte, die hier keiner nutzt. Das spart ~12 MB in `node_modules`. Ein eingehender `traceparent`-Header wird übernommen. Beim Shutdown flusht `sdk.shutdown()` die offenen Spans.
+Aufbau: `TracerProvider` aus `@opentelemetry/sdk-trace` mit `BatchSpanProcessor` und OTLP-HTTP-Exporter, dazu `HttpInstrumentation`. Das ist bewusst nicht `@opentelemetry/sdk-node`, das Metrics-, Logs-, gRPC- und Zipkin-Exporter mitbrächte, die hier keiner nutzt. Das spart ~12 MB in `node_modules`. Ein eingehender `traceparent`-Header wird übernommen. Beim Shutdown flusht `sdk.shutdown()` die offenen Spans.
 
 Ohne Collector im Cluster bleibt `OTEL_SDK_DISABLED` auf `true`, sonst füllen fehlgeschlagene Exporte die Logs.

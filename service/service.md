@@ -90,9 +90,9 @@ als `fatal` und starten denselben Ablauf mit Exit-Code 1. Die Abstimmung mit `pr
 
 ### Tracing
 
-`tracing.js` baut einen `NodeTracerProvider` mit `BatchSpanProcessor` und OTLP-HTTP-Exporter und
+`tracing.js` baut einen `TracerProvider` mit `BatchSpanProcessor` und OTLP-HTTP-Exporter und
 registriert die `HttpInstrumentation`. Die Resource setzt sich aus den Detektoren für env, host, os
-und process und aus `OTEL_SERVICE_NAME` zusammen. `provider.register()` registriert den globalen
+und process und aus `OTEL_SERVICE_NAME` zusammen. `tracing.js` registriert den globalen
 Tracer-Provider, den Context-Manager und den W3C-Trace-Context-Propagator.
 
 Die Pakete lädt `tracing.js` per dynamischem `import()`. Bei abgeschaltetem SDK parst Node den
@@ -108,14 +108,14 @@ Die [package.json](package.json) setzt `"type": "module"`, `"main": "src/server.
 | Paket | Version | Zweck |
 |---|---|---|
 | `@prometheus-io/client` | `^0.16.1` | Prometheus-Metriken und Default-Node-Metriken |
-| `pino` | `^10.3.1` | JSON-Logging |
-| `@opentelemetry/api` | `^1.9.1` | Zugriff auf den aktiven Span |
-| `@opentelemetry/sdk-trace-node`, `sdk-trace-base`, `resources` | `^2.11.0` | Tracer-Provider, Span-Processor, Resource |
-| `@opentelemetry/instrumentation`, `instrumentation-http`, `exporter-trace-otlp-http` | `^0.222.0` | HTTP-Instrumentation und OTLP-HTTP-Export |
-| `@opentelemetry/semantic-conventions` | `^1.43.0` | Konstante `ATTR_SERVICE_NAME` |
+| `pino` | `^10.4.0` | JSON-Logging |
+| `@opentelemetry/api` | `~1.10.0` | Zugriff auf den aktiven Span |
+| `@opentelemetry/sdk-trace`, `resources` | `^3.2.0` | Tracer-Provider, Span-Processor, Sampler, Resource |
+| `@opentelemetry/context-async-hooks`, `core` | `^3.2.0` | Context-Manager, W3C-Propagator |
+| `@opentelemetry/instrumentation`, `instrumentation-http`, `exporter-trace-otlp-http` | `^0.303.0` | HTTP-Instrumentation und OTLP-HTTP-Export |
+| `@opentelemetry/semantic-conventions` | `^1.45.0` | Konstante `ATTR_SERVICE_NAME` |
 
-Es gibt keine Dev-Abhängigkeiten und keine Tests. Warum `sdk-trace-node` statt `sdk-node` und warum
-die stabilen OTel-Pakete auf 2.11.0 stehen, steht in der readme unter
+Es gibt keine Dev-Abhängigkeiten und keine Tests. Warum `sdk-trace` statt `sdk-node`, steht in der readme unter
 [Optimierungen](../readme.md#optimierungen-kein-information-leak-schneller-start).
 
 ## Dockerfile Schritt für Schritt
